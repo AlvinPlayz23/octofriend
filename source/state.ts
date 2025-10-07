@@ -16,6 +16,8 @@ import { toLlmIR, outputToHistory } from "./ir/llm-ir.ts";
 import * as logger from "./logger.ts";
 import { PaymentError, RateLimitError, errorToString } from "./errors.ts";
 import { Transport } from "./transports/transport-common.ts";
+import { sessionManager, SessionData } from "./sessions/index.ts";
+import { subAgentManager, SubAgentData } from "./subagents/index.ts";
 
 export type RunArgs = {
   config: Config,
@@ -52,9 +54,16 @@ export type UiState = {
   } | {
     mode: "tool-waiting",
     abortController: AbortController,
+  } | {
+    mode: "session-manager",
+  } | {
+    mode: "subagent-manager",
   },
   modelOverride: string | null,
   history: Array<HistoryItem>,
+  currentSessionId: string | null,
+  autoSaveEnabled: boolean,
+  currentSubAgent: SubAgentData | null,
   input: (args: RunArgs & { query: string }) => Promise<void>,
   runTool: (args: RunArgs & { toolReq: ToolCallItem }) => Promise<void>,
   rejectTool: (toolCallId: string) => void,
@@ -64,6 +73,16 @@ export type UiState = {
   retryFrom: (mode: "payment-error" | "rate-limit-error" | "request-error", args: RunArgs) => Promise<void>,
   notify: (notif: string) => void,
   _runAgent: (args: RunArgs) => Promise<void>,
+  // Session management functions
+  loadSession: (session: SessionData) => void,
+  saveCurrentSession: (name: string, description?: string) => Promise<SessionData | null>,
+  toggleSessionManager: () => void,
+  setAutoSave: (enabled: boolean) => void,
+  _autoSave: () => Promise<void>,
+  // Sub-agent management functions
+  loadSubAgent: (agent: SubAgentData | null) => void,
+  toggleSubAgentManager: () => void,
+  getCurrentSystemPrompt: () => string,
 };
 
 export const useAppStore = create<UiState>((set, get) => ({
@@ -72,6 +91,9 @@ export const useAppStore = create<UiState>((set, get) => ({
   },
   history: [],
   modelOverride: null,
+  currentSessionId: null,
+  autoSaveEnabled: true,
+  currentSubAgent: null,
 
   input: async ({ config, query, transport }) => {
     const userMessage: UserItem = {
@@ -85,6 +107,27 @@ export const useAppStore = create<UiState>((set, get) => ({
 			userMessage,
 		];
     set({ history });
+    
+    // Auto-create session if this is the first message and no session exists
+    if (get().currentSessionId === null && history.length === 1) {
+      try {
+        const newSession = await sessionManager.createSession({
+          name: `Session ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`,
+          description: `Started with: "${query.slice(0, 50)}${query.length > 50 ? "..." : ""}"`,
+          history: [userMessage],
+        });
+        set({ currentSessionId: newSession.sessionId });
+        get().notify(`New session created: ${newSession.name}`);
+      } catch (error) {
+        logger.error("verbose", "Failed to create session:", error);
+      }
+    }
+    
+    // Auto-save after user input if enabled
+    if (get().autoSaveEnabled && get().currentSessionId) {
+      setTimeout(() => get()._autoSave(), 1000); // Debounced auto-save
+    }
+    
     await get()._runAgent({ config, transport });
   },
 
@@ -128,6 +171,32 @@ export const useAppStore = create<UiState>((set, get) => ({
         modeData: { mode: "menu" },
       });
     } else if(modeData.mode === "menu") {
+      set({
+        modeData: { mode: "input" },
+      });
+    }
+  },
+
+  toggleSessionManager: () => {
+    const { modeData } = get();
+    if(modeData.mode === "input") {
+      set({
+        modeData: { mode: "session-manager" },
+      });
+    } else if(modeData.mode === "session-manager") {
+      set({
+        modeData: { mode: "input" },
+      });
+    }
+  },
+
+  toggleSubAgentManager: () => {
+    const { modeData } = get();
+    if(modeData.mode === "input") {
+      set({
+        modeData: { mode: "subagent-manager" },
+      });
+    } else if(modeData.mode === "subagent-manager") {
       set({
         modeData: { mode: "input" },
       });
@@ -235,6 +304,7 @@ export const useAppStore = create<UiState>((set, get) => ({
         modelOverride: get().modelOverride,
         messages: toLlmIR(history),
         abortSignal: abortController.signal,
+        subAgent: get().currentSubAgent,
         onTokens: (tokens, type) => {
           if(type === "content") {
             content += tokens;
@@ -316,6 +386,12 @@ export const useAppStore = create<UiState>((set, get) => ({
     const lastHistoryItem = history[history.length - 1];
     if(lastHistoryItem.type === "assistant") {
       set({ modeData: { mode: "input" }, history });
+      
+      // Auto-save when conversation round completes
+      if (get().autoSaveEnabled && get().currentSessionId) {
+        setTimeout(() => get()._autoSave(), 500);
+      }
+      
       return;
     }
     if(lastHistoryItem.type === "tool-failed" || lastHistoryItem.type === "tool-malformed") {
@@ -386,6 +462,91 @@ export const useAppStore = create<UiState>((set, get) => ({
       },
       history,
     });
+  },
+
+  loadSession: (session: SessionData) => {
+    set({
+      history: session.history,
+      modelOverride: session.modelOverride || null,
+      currentSessionId: session.sessionId,
+      modeData: { mode: "input" },
+    });
+
+    get().notify(`Loaded session: ${session.name}`);
+  },
+
+  saveCurrentSession: async (name: string, description?: string) => {
+    try {
+      const { history, modelOverride, currentSessionId } = get();
+      
+      if (currentSessionId) {
+        // Update existing session
+        const updated = await sessionManager.updateSession(currentSessionId, {
+          name,
+          description,
+          history,
+          modelOverride: modelOverride || undefined,
+        });
+        if (updated) {
+          get().notify(`Session "${name}" updated`);
+          return updated;
+        }
+      } else {
+        // Create new session
+        const newSession = await sessionManager.createSession({
+          name,
+          description,
+          history,
+          modelOverride: modelOverride || undefined,
+        });
+        set({ currentSessionId: newSession.sessionId });
+        get().notify(`Session "${name}" created`);
+        return newSession;
+      }
+    } catch (error) {
+      get().notify(`Failed to save session: ${error}`);
+    }
+    return null;
+  },
+
+  setAutoSave: (enabled: boolean) => {
+    set({ autoSaveEnabled: enabled });
+    get().notify(`Auto-save ${enabled ? "enabled" : "disabled"}`);
+  },
+
+  _autoSave: async () => {
+    const { currentSessionId, history, modelOverride, autoSaveEnabled } = get();
+    
+    if (!autoSaveEnabled || !currentSessionId || history.length === 0) {
+      return;
+    }
+
+    try {
+      await sessionManager.autoSave(currentSessionId, history, modelOverride || undefined);
+    } catch (error) {
+      logger.error("verbose", "Auto-save failed:", error);
+    }
+  },
+
+  loadSubAgent: (agent: SubAgentData | null) => {
+    set({ currentSubAgent: agent });
+    
+    if (agent) {
+      get().notify(`Switched to sub-agent: ${agent.name}`);
+    } else {
+      get().notify("Switched back to main assistant");
+    }
+  },
+
+  getCurrentSystemPrompt: () => {
+    const { currentSubAgent } = get();
+    
+    if (currentSubAgent) {
+      return currentSubAgent.systemPrompt;
+    }
+    
+    // Return default system prompt
+    return "You are a helpful AI assistant.";
   },
 }));
 

@@ -384,6 +384,489 @@ async function loadConfigWithoutReauth(configPath?: string) {
   process.exit(1);
 }
 
+// Session management commands
+const session = cli.command("session").description("Manage conversation sessions");
+
+session.command("list")
+.description("List all saved sessions")
+.option("--limit <number>", "Maximum number of sessions to display", "20")
+.action(async (opts) => {
+  const { sessionManager } = await import("./sessions/index.ts");
+  const sessions = await sessionManager.listSessions(parseInt(opts.limit));
+  
+  if (sessions.length === 0) {
+    console.log("No sessions found.");
+    return;
+  }
+
+  console.log("Saved Sessions:");
+  console.log("─".repeat(80));
+  
+  for (const session of sessions) {
+    const date = session.updatedAt.toLocaleDateString();
+    const time = session.updatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    console.log(`${session.sessionId.slice(0, 8)}... ${session.name}`);
+    console.log(`  📅 ${date} ${time}${session.description ? ` - ${session.description}` : ""}`);
+    console.log(`  💬 ${session.history.length} messages${session.modelOverride ? ` (Model: ${session.modelOverride})` : ""}`);
+    console.log();
+  }
+});
+
+session.command("search")
+.description("Search sessions by name or description")
+.argument("<query>", "Search query")
+.option("--limit <number>", "Maximum number of results", "10")
+.action(async (query, opts) => {
+  const { sessionManager } = await import("./sessions/index.ts");
+  const sessions = await sessionManager.searchSessions(query, parseInt(opts.limit));
+  
+  if (sessions.length === 0) {
+    console.log(`No sessions found matching "${query}".`);
+    return;
+  }
+
+  console.log(`Search Results for "${query}":`);
+  console.log("─".repeat(80));
+  
+  for (const session of sessions) {
+    console.log(`${session.sessionId.slice(0, 8)}... ${session.name}`);
+    if (session.description) {
+      console.log(`  📝 ${session.description}`);
+    }
+    console.log(`  📅 ${session.updatedAt.toLocaleDateString()} - ${session.history.length} messages`);
+    console.log();
+  }
+});
+
+session.command("show")
+.description("Show details of a specific session")
+.argument("<session-id>", "Session ID (can be partial)")
+.action(async (sessionIdPartial) => {
+  const { sessionManager } = await import("./sessions/index.ts");
+  const sessions = await sessionManager.listSessions();
+  const session = sessions.find(s => s.sessionId.startsWith(sessionIdPartial));
+  
+  if (!session) {
+    console.error(`No session found with ID starting with "${sessionIdPartial}"`);
+    process.exit(1);
+  }
+
+  console.log(`Session: ${session.name}`);
+  console.log(`ID: ${session.sessionId}`);
+  console.log(`Created: ${session.createdAt.toLocaleString()}`);
+  console.log(`Updated: ${session.updatedAt.toLocaleString()}`);
+  if (session.description) {
+    console.log(`Description: ${session.description}`);
+  }
+  if (session.modelOverride) {
+    console.log(`Model Override: ${session.modelOverride}`);
+  }
+  console.log(`Messages: ${session.history.length}`);
+  
+  if (session.history.length > 0) {
+    console.log("\nRecent Messages:");
+    console.log("─".repeat(40));
+    
+    const recentMessages = session.history.slice(-5);
+    for (const msg of recentMessages) {
+      if (msg.type === "user") {
+        console.log(`👤 User: ${msg.content.slice(0, 100)}${msg.content.length > 100 ? "..." : ""}`);
+      } else if (msg.type === "assistant") {
+        console.log(`🤖 Assistant: ${msg.content.slice(0, 100)}${msg.content.length > 100 ? "..." : ""}`);
+      }
+    }
+  }
+});
+
+session.command("delete")
+.description("Delete a session")
+.argument("<session-id>", "Session ID (can be partial)")
+.option("--confirm", "Skip confirmation prompt")
+.action(async (sessionIdPartial, opts) => {
+  const { sessionManager } = await import("./sessions/index.ts");
+  const sessions = await sessionManager.listSessions();
+  const session = sessions.find(s => s.sessionId.startsWith(sessionIdPartial));
+  
+  if (!session) {
+    console.error(`No session found with ID starting with "${sessionIdPartial}"`);
+    process.exit(1);
+  }
+
+  if (!opts.confirm) {
+    console.log(`Found session: ${session.name}`);
+    console.log("Use --confirm flag to delete this session.");
+    process.exit(1);
+  }
+
+  const deleted = await sessionManager.deleteSession(session.sessionId);
+  if (deleted) {
+    console.log(`Session "${session.name}" deleted successfully.`);
+  } else {
+    console.error("Failed to delete session.");
+    process.exit(1);
+  }
+});
+
+session.command("export")
+.description("Export session to JSON file")
+.argument("<session-id>", "Session ID (can be partial)")
+.option("-o, --output <file>", "Output file path (default: session-<id>.json)")
+.action(async (sessionIdPartial, opts) => {
+  const { sessionManager } = await import("./sessions/index.ts");
+  const sessions = await sessionManager.listSessions();
+  const session = sessions.find(s => s.sessionId.startsWith(sessionIdPartial));
+  
+  if (!session) {
+    console.error(`No session found with ID starting with "${sessionIdPartial}"`);
+    process.exit(1);
+  }
+
+  const outputFile = opts.output || `session-${session.sessionId.slice(0, 8)}.json`;
+  
+  try {
+    await fs.writeFile(outputFile, JSON.stringify(session, null, 2), "utf8");
+    console.log(`Session exported to ${outputFile}`);
+  } catch (error) {
+    console.error(`Failed to export session: ${error}`);
+    process.exit(1);
+  }
+});
+
+session.command("rename")
+.description("Rename a session")
+.argument("<session-id>", "Session ID (can be partial)")
+.argument("<new-name>", "New name for the session")
+.action(async (sessionIdPartial, newName) => {
+  const { sessionManager } = await import("./sessions/index.ts");
+  const sessions = await sessionManager.listSessions();
+  const session = sessions.find(s => s.sessionId.startsWith(sessionIdPartial));
+  
+  if (!session) {
+    console.error(`No session found with ID starting with "${sessionIdPartial}"`);
+    process.exit(1);
+  }
+
+  const updated = await sessionManager.renameSession(session.sessionId, newName);
+  if (updated) {
+    console.log(`Session renamed from "${session.name}" to "${newName}"`);
+  } else {
+    console.error("Failed to rename session.");
+    process.exit(1);
+  }
+});
+
+session.command("merge")
+.description("Merge multiple sessions into one")
+.argument("<target-session-id>", "Target session ID (sessions will be merged into this one)")
+.argument("<source-session-ids...>", "Source session IDs to merge (space-separated)")
+.option("-n, --name <name>", "Name for the merged session")
+.action(async (targetSessionId, sourceSessionIds, opts) => {
+  const { sessionManager } = await import("./sessions/index.ts");
+  const sessions = await sessionManager.listSessions();
+  
+  const targetSession = sessions.find(s => s.sessionId.startsWith(targetSessionId));
+  if (!targetSession) {
+    console.error(`No target session found with ID starting with "${targetSessionId}"`);
+    process.exit(1);
+  }
+
+  const sourceSessionsIds = sourceSessionIds.map((partialId: string) => {
+    const session = sessions.find(s => s.sessionId.startsWith(partialId));
+    if (!session) {
+      console.error(`No source session found with ID starting with "${partialId}"`);
+      process.exit(1);
+    }
+    return session.sessionId;
+  });
+
+  const mergedSession = await sessionManager.mergeSessions(
+    targetSession.sessionId, 
+    sourceSessionsIds,
+    opts.name
+  );
+  
+  if (mergedSession) {
+    console.log(`Successfully merged ${sourceSessionIds.length} sessions into "${mergedSession.name}"`);
+    console.log(`Total messages: ${mergedSession.history.length}`);
+  } else {
+    console.error("Failed to merge sessions.");
+    process.exit(1);
+  }
+});
+
+session.command("duplicate")
+.description("Duplicate a session")
+.argument("<session-id>", "Session ID to duplicate (can be partial)")
+.option("-n, --name <name>", "Name for the duplicated session")
+.action(async (sessionIdPartial, opts) => {
+  const { sessionManager } = await import("./sessions/index.ts");
+  const sessions = await sessionManager.listSessions();
+  const session = sessions.find(s => s.sessionId.startsWith(sessionIdPartial));
+  
+  if (!session) {
+    console.error(`No session found with ID starting with "${sessionIdPartial}"`);
+    process.exit(1);
+  }
+
+  const duplicated = await sessionManager.duplicateSession(session.sessionId, opts.name);
+  if (duplicated) {
+    console.log(`Session "${session.name}" duplicated as "${duplicated.name}"`);
+    console.log(`New session ID: ${duplicated.sessionId}`);
+  } else {
+    console.error("Failed to duplicate session.");
+    process.exit(1);
+  }
+});
+
+session.command("stats")
+.description("Show session statistics")
+.action(async () => {
+  const { sessionManager } = await import("./sessions/index.ts");
+  const stats = await sessionManager.getSessionStats();
+  
+  console.log("Session Statistics:");
+  console.log("─".repeat(30));
+  console.log(`Total sessions: ${stats.totalSessions}`);
+  console.log(`Active this week: ${stats.recentSessions}`);
+  
+  if (stats.totalSessions > 0) {
+    const sessions = await sessionManager.listSessions();
+    const totalMessages = sessions.reduce((sum, s) => sum + s.history.length, 0);
+    const avgMessages = Math.round(totalMessages / sessions.length);
+    
+    console.log(`Total messages: ${totalMessages}`);
+    console.log(`Average messages per session: ${avgMessages}`);
+    
+    // Find most active session
+    const mostActive = sessions.reduce((max, s) => 
+      s.history.length > max.history.length ? s : max
+    );
+    
+    console.log(`Most active session: "${mostActive.name}" (${mostActive.history.length} messages)`);
+  }
+});
+
+// Sub-agent management commands
+const subagent = cli.command("subagent").description("Manage sub-agents");
+
+subagent.command("list")
+.description("List all sub-agents")
+.option("--active-only", "Show only active sub-agents")
+.action(async (opts) => {
+  const { subAgentManager } = await import("./subagents/index.ts");
+  const agents = await subAgentManager.listSubAgents(opts.activeOnly);
+  
+  if (agents.length === 0) {
+    console.log("No sub-agents found.");
+    return;
+  }
+
+  console.log("Sub-Agents:");
+  console.log("─".repeat(80));
+  
+  for (const agent of agents) {
+    const status = agent.isActive ? "🟢 Active" : "🔴 Inactive";
+    console.log(`${agent.agentId.slice(0, 8)}... ${agent.name} (${status})`);
+    if (agent.description) {
+      console.log(`  📝 ${agent.description}`);
+    }
+    console.log(`  🛠️  Tools: ${agent.tools.join(', ')}`);
+    console.log(`  📅 Updated: ${agent.updatedAt.toLocaleDateString()}`);
+    console.log();
+  }
+});
+
+subagent.command("create")
+.description("Create a new sub-agent")
+.argument("<name>", "Name of the sub-agent")
+.argument("<system-prompt>", "System prompt for the sub-agent")
+.argument("<tools>", "Comma-separated list of tools")
+.option("-d, --description <desc>", "Description of the sub-agent")
+.action(async (name, systemPrompt, toolsStr, opts) => {
+  const { subAgentManager } = await import("./subagents/index.ts");
+  const tools = toolsStr.split(',').map((t: string) => t.trim()).filter((t: string) => t.length > 0);
+  
+  const agent = await subAgentManager.createSubAgent({
+    name,
+    description: opts.description,
+    systemPrompt,
+    tools,
+    metadata: { createdBy: "cli", createdAt: new Date().toISOString() }
+  });
+  
+  console.log(`Sub-agent "${name}" created successfully!`);
+  console.log(`ID: ${agent.agentId}`);
+  console.log(`Tools: ${tools.join(', ')}`);
+});
+
+subagent.command("show")
+.description("Show details of a specific sub-agent")
+.argument("<agent-id>", "Sub-agent ID (can be partial)")
+.action(async (agentIdPartial) => {
+  const { subAgentManager } = await import("./subagents/index.ts");
+  const agents = await subAgentManager.listSubAgents();
+  const agent = agents.find(a => a.agentId.startsWith(agentIdPartial));
+  
+  if (!agent) {
+    console.error(`No sub-agent found with ID starting with "${agentIdPartial}"`);
+    process.exit(1);
+  }
+
+  console.log(`Sub-Agent: ${agent.name}`);
+  console.log(`ID: ${agent.agentId}`);
+  console.log(`Status: ${agent.isActive ? "🟢 Active" : "🔴 Inactive"}`);
+  if (agent.description) {
+    console.log(`Description: ${agent.description}`);
+  }
+  console.log(`Tools: ${agent.tools.join(', ')}`);
+  console.log(`Created: ${agent.createdAt.toLocaleString()}`);
+  console.log(`Updated: ${agent.updatedAt.toLocaleString()}`);
+  console.log(`\nSystem Prompt:`);
+  console.log("─".repeat(40));
+  console.log(agent.systemPrompt);
+});
+
+subagent.command("activate")
+.description("Activate a sub-agent")
+.argument("<agent-id>", "Sub-agent ID (can be partial)")
+.action(async (agentIdPartial) => {
+  const { subAgentManager } = await import("./subagents/index.ts");
+  const agents = await subAgentManager.listSubAgents();
+  const agent = agents.find(a => a.agentId.startsWith(agentIdPartial));
+  
+  if (!agent) {
+    console.error(`No sub-agent found with ID starting with "${agentIdPartial}"`);
+    process.exit(1);
+  }
+
+  if (agent.isActive) {
+    console.log(`Sub-agent "${agent.name}" is already active.`);
+    return;
+  }
+
+  const updated = await subAgentManager.toggleSubAgent(agent.agentId);
+  if (updated && updated.isActive) {
+    console.log(`Sub-agent "${agent.name}" activated successfully.`);
+  } else {
+    console.error("Failed to activate sub-agent.");
+    process.exit(1);
+  }
+});
+
+subagent.command("deactivate")
+.description("Deactivate a sub-agent")
+.argument("<agent-id>", "Sub-agent ID (can be partial)")
+.action(async (agentIdPartial) => {
+  const { subAgentManager } = await import("./subagents/index.ts");
+  const agents = await subAgentManager.listSubAgents();
+  const agent = agents.find(a => a.agentId.startsWith(agentIdPartial));
+  
+  if (!agent) {
+    console.error(`No sub-agent found with ID starting with "${agentIdPartial}"`);
+    process.exit(1);
+  }
+
+  if (!agent.isActive) {
+    console.log(`Sub-agent "${agent.name}" is already inactive.`);
+    return;
+  }
+
+  const updated = await subAgentManager.toggleSubAgent(agent.agentId);
+  if (updated && !updated.isActive) {
+    console.log(`Sub-agent "${agent.name}" deactivated successfully.`);
+  } else {
+    console.error("Failed to deactivate sub-agent.");
+    process.exit(1);
+  }
+});
+
+subagent.command("delete")
+.description("Delete a sub-agent")
+.argument("<agent-id>", "Sub-agent ID (can be partial)")
+.option("--confirm", "Skip confirmation prompt")
+.action(async (agentIdPartial, opts) => {
+  const { subAgentManager } = await import("./subagents/index.ts");
+  const agents = await subAgentManager.listSubAgents();
+  const agent = agents.find(a => a.agentId.startsWith(agentIdPartial));
+  
+  if (!agent) {
+    console.error(`No sub-agent found with ID starting with "${agentIdPartial}"`);
+    process.exit(1);
+  }
+
+  if (!opts.confirm) {
+    console.log(`Found sub-agent: ${agent.name}`);
+    console.log("Use --confirm flag to delete this sub-agent.");
+    process.exit(1);
+  }
+
+  const deleted = await subAgentManager.deleteSubAgent(agent.agentId);
+  if (deleted) {
+    console.log(`Sub-agent "${agent.name}" deleted successfully.`);
+  } else {
+    console.error("Failed to delete sub-agent.");
+    process.exit(1);
+  }
+});
+
+subagent.command("export")
+.description("Export sub-agent to JSON file")
+.argument("<agent-id>", "Sub-agent ID (can be partial)")
+.option("-o, --output <file>", "Output file path (default: agent-<id>.json)")
+.action(async (agentIdPartial, opts) => {
+  const { subAgentManager } = await import("./subagents/index.ts");
+  const agents = await subAgentManager.listSubAgents();
+  const agent = agents.find(a => a.agentId.startsWith(agentIdPartial));
+  
+  if (!agent) {
+    console.error(`No sub-agent found with ID starting with "${agentIdPartial}"`);
+    process.exit(1);
+  }
+
+  const outputFile = opts.output || `agent-${agent.agentId.slice(0, 8)}.json`;
+  
+  try {
+    await subAgentManager.exportSubAgentToFile(agent.agentId, outputFile);
+    console.log(`Sub-agent exported to ${outputFile}`);
+  } catch (error) {
+    console.error(`Failed to export sub-agent: ${error}`);
+    process.exit(1);
+  }
+});
+
+subagent.command("import")
+.description("Import sub-agent from JSON file")
+.argument("<file>", "JSON file path")
+.action(async (filePath) => {
+  const { subAgentManager } = await import("./subagents/index.ts");
+  
+  try {
+    const agent = await subAgentManager.importSubAgentFromFile(filePath);
+    console.log(`Sub-agent "${agent.name}" imported successfully!`);
+    console.log(`ID: ${agent.agentId}`);
+  } catch (error) {
+    console.error(`Failed to import sub-agent: ${error}`);
+    process.exit(1);
+  }
+});
+
+subagent.command("examples")
+.description("Create example sub-agents")
+.action(async () => {
+  const { subAgentManager } = await import("./subagents/index.ts");
+  
+  try {
+    const agents = await subAgentManager.createExampleSubAgents();
+    console.log(`Created ${agents.length} example sub-agents:`);
+    for (const agent of agents) {
+      console.log(`- ${agent.name}: ${agent.description}`);
+    }
+  } catch (error) {
+    console.error(`Failed to create example sub-agents: ${error}`);
+    process.exit(1);
+  }
+});
+
 migrate().then(() => {
   cli.parse();
 });

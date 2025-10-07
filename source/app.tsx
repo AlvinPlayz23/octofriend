@@ -39,6 +39,8 @@ import { useCtrlC, ExitOnDoubleCtrlC, useCtrlCPressed } from "./components/exit-
 import { InputHistory } from "./input-history/index.ts";
 import { Markdown } from "./markdown/index.tsx";
 import { countLines } from "./str.ts";
+import { SessionManagerComponent } from "./components/session-manager.tsx";
+import { SubAgentManagerComponent } from "./components/subagent-manager.tsx";
 
 type Props = {
 	config: Config;
@@ -77,11 +79,14 @@ const TransportContext = createContext<Transport>(new LocalTransport());
 
 export default function App({ config, configPath, metadata, unchained, transport, updates, inputHistory }: Props) {
   const [ currConfig, setCurrConfig ] = useState(config);
-  const { history, modeData } = useAppStore(
+  const { history, modeData, toggleSessionManager, currentSessionId, loadSession } = useAppStore(
     useShallow(state => ({
       history: state.history,
       modeData: state.modeData,
       modelOverride: state.modelOverride,
+      toggleSessionManager: state.toggleSessionManager,
+      currentSessionId: state.currentSessionId,
+      loadSession: state.loadSession,
     }))
   );
 
@@ -191,23 +196,44 @@ function BottomBarContent({ inputHistory }: { inputHistory: InputHistory }) {
   const config = useConfig();
   const transport = useContext(TransportContext);
 	const [ query, setQuery ] = useState("");
-  const { modeData, input, abortResponse, toggleMenu } = useAppStore(
+  const { modeData, input, abortResponse, toggleMenu, toggleSessionManager: toggleSessionMgr, toggleSubAgentManager, currentSessionId, currentSubAgent, loadSession, loadSubAgent } = useAppStore(
     useShallow(state => ({
       modeData: state.modeData,
       input: state.input,
       abortResponse: state.abortResponse,
       toggleMenu: state.toggleMenu,
+      toggleSessionManager: state.toggleSessionManager,
+      toggleSubAgentManager: state.toggleSubAgentManager,
+      currentSessionId: state.currentSessionId,
+      currentSubAgent: state.currentSubAgent,
+      loadSession: state.loadSession,
+      loadSubAgent: state.loadSubAgent,
     }))
   );
+
+  const onLoadSession = loadSession;
+  const onToggleSessionManager = toggleSessionMgr;
 
   useCtrlC(() => {
     setQuery("");
   });
 
-  useInput((_, key) => {
+  useInput((input, key) => {
     if(key.escape) {
       abortResponse();
       toggleMenu();
+    }
+    // Improved Ctrl+S detection for session manager
+    if(key.ctrl && (input === 's' || input === '\u0013')) {
+      toggleSessionMgr();
+    }
+    // Alternative: Ctrl+Shift+S for session manager (more reliable)
+    if(key.ctrl && key.shift && (input === 'S' || input === 's')) {
+      toggleSessionMgr();
+    }
+    // Ctrl+A for sub-agent manager
+    if(key.ctrl && input === 'a') {
+      toggleSubAgentManager();
     }
   });
 
@@ -215,6 +241,25 @@ function BottomBarContent({ inputHistory }: { inputHistory: InputHistory }) {
 		setQuery("");
     await input({ query, config, transport });
 	}, [ query, config, transport ]);
+
+  if(modeData.mode === "session-manager") {
+    return <SessionManagerComponent 
+      onLoadSession={(session) => loadSession(session)}
+      onBack={() => toggleSessionMgr()}
+      currentSessionId={currentSessionId || undefined}
+    />
+  }
+
+  if(modeData.mode === "subagent-manager") {
+    return <SubAgentManagerComponent 
+      onSelectAgent={(agent) => {
+        loadSubAgent(agent);
+        toggleSubAgentManager();
+      }}
+      onBack={() => toggleSubAgentManager()}
+      currentAgentId={currentSubAgent?.agentId}
+    />
+  }
 
   if(modeData.mode === "responding") {
     return <Box justifyContent="space-between">
@@ -261,11 +306,11 @@ function BottomBarContent({ inputHistory }: { inputHistory: InputHistory }) {
     />;
   }
 
-  const _: "menu" | "input" = modeData.mode;
+  const _: "menu" | "input" | "session-manager" = modeData.mode;
 
   return <Box flexDirection="column">
     <Box marginLeft={1} justifyContent="flex-end">
-      <Text color="gray">(Press ESC to enter the menu)</Text>
+      <Text color="gray">(ESC=menu | Ctrl+Shift+S=sessions | Ctrl+A=sub-agents{currentSubAgent ? ` | Agent: ${currentSubAgent.name}` : ""})</Text>
     </Box>
     <InputWithHistory
       inputHistory={inputHistory}

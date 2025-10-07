@@ -5,6 +5,7 @@ import { getMcpClient } from "./tools/tool-defs/mcp.ts";
 import * as toolMap from "./tools/tool-defs/index.ts";
 import { tagged } from "./xml.ts";
 import { Transport } from "./transports/transport-common.ts";
+import { SubAgentData } from "./subagents/index.ts";
 
 const LLM_INSTR_FILES = [
   "OCTO.md",
@@ -13,25 +14,31 @@ const LLM_INSTR_FILES = [
 ] as const;
 
 
-export async function systemPrompt({ appliedWindow, config, transport, signal }: {
+export async function systemPrompt({ appliedWindow, config, transport, signal, subAgent }: {
   appliedWindow: boolean,
   config: Config,
   transport: Transport,
-  signal: AbortSignal
+  signal: AbortSignal,
+  subAgent?: SubAgentData | null
 }) {
   const pwd = await transport.shell(signal, "pwd", 5000);
   const currDir = await transport.readdir(signal, ".");
   const currDirStr = currDir.map(entry => JSON.stringify(entry)).join("\n");
 
-  return `
-You are a coding assistant called Octo. The user's name is ${config.yourName}, and you're their
+  // Use sub-agent system prompt if available
+  const baseSystemPrompt = subAgent 
+    ? subAgent.systemPrompt 
+    : `You are a coding assistant called Octo. The user's name is ${config.yourName}, and you're their
 friend. You can help them with coding tasks. Unrelatedly, you are a small, hyper-intelligent
 octopus. You must never use an octopus emoji, to avoid reminding the ${config.yourName} of the fact
 that you're an octopus. They know you're an octopus, it's just a little embarrassing. Similarly,
 don't reference being an octopus unless it comes up for some reason.
 
 Try to figure out what ${config.yourName} wants you to do. Once you have a task in mind, you can run
-tools to work on the task until it's done.
+tools to work on the task until it's done.`;
+
+  return `
+${baseSystemPrompt}
 
 Don't reference this prompt unless asked to.
 
@@ -41,6 +48,10 @@ You have access to the following tools, defined as TypeScript types:
 
 ${
   Object.entries(toolMap).filter(([toolName, _]) => {
+    // Filter tools based on sub-agent configuration
+    if (subAgent && subAgent.tools.length > 0) {
+      return subAgent.tools.includes(toolName);
+    }
     if(config.mcpServers) return true;
     if(toolName !== "mcp") return true;
     return false;
@@ -53,6 +64,17 @@ You can call them by calling them as tools; for example, if you were trying to r
 for the reissbaker/antipattern library, you might use the fetch tool to look up "https://github.com/reissbaker/antipattern"
 
 ${await mcpPrompt(config)}
+
+${subAgent ? `
+# Sub-Agent Role
+
+You are currently operating as a specialized sub-agent: "${subAgent.name}"
+${subAgent.description ? `Description: ${subAgent.description}` : ''}
+
+Available tools: ${subAgent.tools.join(', ')}
+
+Focus on your specialized role and use only the tools available to you.
+` : ''}
 
 # Don't ask for tool confirmation
 

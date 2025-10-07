@@ -7,7 +7,7 @@ import { applyContextWindow } from "../ir/ir-windowing.ts";
 import { Transport } from "../transports/transport-common.ts";
 
 export async function run({
-  config, modelOverride, messages, onTokens, onAutofixJson, abortSignal, transport, skipSystemPrompt
+  config, modelOverride, messages, onTokens, onAutofixJson, abortSignal, transport, skipSystemPrompt, subAgent
 }: {
   config: Config,
   modelOverride: string | null,
@@ -17,6 +17,7 @@ export async function run({
   abortSignal: AbortSignal,
   transport: Transport,
   skipSystemPrompt?: boolean,
+  subAgent?: any, // SubAgentData type
 }) {
   const modelConfig = getModelFromConfig(config, modelOverride);
   const run = (() => {
@@ -29,6 +30,6 @@ export async function run({
   const windowedIR = applyContextWindow(messages, modelConfig.context);
 
   return await run({
-    config, modelOverride, windowedIR, onTokens, onAutofixJson, abortSignal, transport, skipSystemPrompt
+    config, modelOverride, windowedIR, onTokens, onAutofixJson, abortSignal, transport, skipSystemPrompt, subAgent
   });
 }

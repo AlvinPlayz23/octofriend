@@ -65,6 +65,7 @@ async function toLlmMessages(
   transport: Transport,
   signal: AbortSignal,
   skipSystemPrompt?: boolean,
+  subAgent?: any,
 ): Promise<Array<LlmMessage>> {
   const output: LlmMessage[] = [];
   const irs = [ ...messages ];
@@ -89,7 +90,7 @@ async function toLlmMessages(
     output.unshift({
       role: "system",
       content: await systemPrompt({
-        appliedWindow, config, transport, signal
+        appliedWindow, config, transport, signal, subAgent: subAgent
       }),
     });
   }
@@ -230,7 +231,7 @@ async function handleKnownErrors<T>(cb: () => Promise<T>): Promise<T> {
 }
 
 export async function runAgent({
-  config, modelOverride, windowedIR, onTokens, onAutofixJson, abortSignal, transport, skipSystemPrompt
+  config, modelOverride, windowedIR, onTokens, onAutofixJson, abortSignal, transport, skipSystemPrompt, subAgent
 }: {
   config: Config,
   modelOverride: string | null,
@@ -240,6 +241,7 @@ export async function runAgent({
   abortSignal: AbortSignal,
   transport: Transport,
   skipSystemPrompt?: boolean,
+  subAgent?: any,
 }): Promise<OutputIR[]> {
   return await handleKnownErrors(async () => {
     const model = getModelFromConfig(config, modelOverride);
@@ -256,6 +258,7 @@ export async function runAgent({
       transport,
       abortSignal,
       skipSystemPrompt,
+      subAgent,
     );
 
     const tools = Object.entries(toolMap).map(([ name, tool ]) => {

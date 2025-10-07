@@ -11,6 +11,8 @@ import { ConfirmDialog } from "./components/confirm-dialog.tsx";
 import { SetApiKey } from "./components/set-api-key.tsx";
 import { readKeyForModel } from "./config.ts";
 import { keyFromName, SYNTHETIC_PROVIDER } from "./providers.ts";
+import { SessionManagerComponent } from "./components/session-manager.tsx";
+import { SubAgentManagerComponent } from "./components/subagent-manager.tsx";
 
 type MenuMode = "main-menu"
               | "settings-menu"
@@ -21,6 +23,8 @@ type MenuMode = "main-menu"
               | "set-default-model"
               | "quit-confirm"
               | "remove-model"
+              | "session-manager"
+              | "subagent-manager"
               ;
 type MenuState = {
   menuMode: MenuMode,
@@ -47,6 +51,8 @@ export function Menu() {
   if(menuMode === "remove-model") return <RemoveModelMenu />
   if(menuMode === "diff-apply-toggle") return <DiffApplyToggle />
   if(menuMode === "fix-json-toggle") return <FixJsonToggle />
+  if(menuMode === "session-manager") return <SessionManagerMenu />
+  if(menuMode === "subagent-manager") return <SubAgentManagerMenu />
   const _: "add-model" = menuMode;
   return <AddModelMenuFlow />
 }
@@ -301,6 +307,14 @@ function MainMenu() {
       value: "add-model" as const,
     },
     {
+      label: "📚 Manage sessions",
+      value: "session-manager" as const,
+    },
+    {
+      label: "🤖 Manage sub-agents",
+      value: "subagent-manager" as const,
+    },
+    {
       label: "* Settings",
       value: "settings-menu" as const,
     },
@@ -327,6 +341,8 @@ function MainMenu() {
 	const onSelect = useCallback((item: (typeof items)[number]) => {
     if(item.value === "return") toggleMenu();
     else if(item.value === "quit") setMenuMode("quit-confirm");
+    else if(item.value === "session-manager") setMenuMode("session-manager");
+    else if(item.value === "subagent-manager") setMenuMode("subagent-manager");
     else setMenuMode(item.value);
 	}, []);
 
@@ -532,5 +548,53 @@ function AddModelMenuFlow() {
     onComplete={onComplete}
     onCancel={onCancel}
     onOverrideDefaultApiKey={onOverrideDefaultApiKey}
+  />
+}
+
+function SessionManagerMenu() {
+  const { setMenuMode } = useMenuState(useShallow(state => ({
+    setMenuMode: state.setMenuMode,
+  })));
+
+  const { loadSession, currentSessionId } = useAppStore(useShallow(state => ({
+    loadSession: state.loadSession,
+    currentSessionId: state.currentSessionId,
+  })));
+
+  useInput((_, key) => {
+    if(key.escape) setMenuMode("main-menu");
+  });
+
+  return <SessionManagerComponent
+    onLoadSession={(session) => {
+      loadSession(session);
+      setMenuMode("main-menu");
+    }}
+    onBack={() => setMenuMode("main-menu")}
+    currentSessionId={currentSessionId || undefined}
+  />
+}
+
+function SubAgentManagerMenu() {
+  const { setMenuMode } = useMenuState(useShallow(state => ({
+    setMenuMode: state.setMenuMode,
+  })));
+
+  const { loadSubAgent, currentSubAgent } = useAppStore(useShallow(state => ({
+    loadSubAgent: state.loadSubAgent,
+    currentSubAgent: state.currentSubAgent,
+  })));
+
+  useInput((_, key) => {
+    if(key.escape) setMenuMode("main-menu");
+  });
+
+  return <SubAgentManagerComponent
+    onSelectAgent={(agent) => {
+      loadSubAgent(agent);
+      setMenuMode("main-menu");
+    }}
+    onBack={() => setMenuMode("main-menu")}
+    currentAgentId={currentSubAgent?.agentId}
   />
 }
